@@ -13,7 +13,7 @@ def procesar_silver(df):
         columnas = ['fecha_actualizacion', 'moneda_base', 'moneda_destino', 'tasa_cambio']
         df_silver = df_silver[columnas].sort_values(by='moneda_destino')
 
-        print(f"Transformación Silver completada: {len(df_silver)} divisas listas.")
+        print(f"Transformación Silver completada: {len(df_silver)} registros listos.")
         return df_silver
     except Exception as e:
         print(f"Error en transformación Silver: {e}")

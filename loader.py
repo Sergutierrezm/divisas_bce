@@ -3,6 +3,7 @@ import pandas as pd
 from sqlalchemy import create_engine, text
 from dotenv import load_dotenv
 
+
 def obtener_motor_bd():
     """Lee el archivo .env y crea el motor de conexión a PostgreSQL."""
     load_dotenv()
@@ -11,6 +12,25 @@ def obtener_motor_bd():
         f"@{os.getenv('DB_HOST')}:{os.getenv('DB_PORT')}/{os.getenv('DB_NAME')}"
     )
     return create_engine(cadena)
+
+
+def obtener_fechas_bronze(fecha_desde):
+    """Devuelve un conjunto (set) con las fechas ya registradas en Bronze desde fecha_desde."""
+    query = text("""
+        SELECT DISTINCT fecha_actualizacion
+        FROM bronze.tipos_cambio_raw
+        WHERE fecha_actualizacion >= :fecha_desde;
+    """)
+
+    try:
+        engine = obtener_motor_bd()
+        with engine.connect() as conn:
+            resultado = conn.execute(query, {"fecha_desde": fecha_desde})
+            return {str(fila[0]) for fila in resultado}
+    except Exception as e:
+        print(f"Error al consultar fechas en Bronze: {e}")
+        return set()
+
 
 def cargar_bronze(df):
     """UPSERT de las 29 divisas crudas en bronze.tipos_cambio_raw."""
@@ -36,6 +56,7 @@ def cargar_bronze(df):
         print(f"Error en carga Bronze: {e}")
         return False
 
+
 def cargar_silver(df):
     """UPSERT de las divisas filtradas en silver.tipos_cambio_limpio."""
     if df is None or df.empty:
@@ -58,6 +79,7 @@ def cargar_silver(df):
         print(f"Error en carga Silver: {e}")
         return False
 
+
 def leer_silver():
     """Lee todo el histórico de Silver para calcular métricas de negocio en Gold."""
     try:
@@ -67,6 +89,7 @@ def leer_silver():
     except Exception as e:
         print(f"Error al leer Silver: {e}")
         return None
+
 
 def cargar_gold(df):
     """UPSERT de métricas de negocio en gold.resumen_divisas."""
