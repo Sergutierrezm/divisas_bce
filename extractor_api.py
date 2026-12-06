@@ -2,10 +2,12 @@ import requests
 import pandas as pd
 from datetime import date, timedelta
 
+BASE_URL = "https://api.frankfurter.dev/v1"
+
 
 def extraer_datos():
     """Conecta a la API de Frankfurter y obtiene los tipos de cambio del Euro."""
-    url = "https://api.frankfurter.app/latest?from=EUR"
+    url = f"{BASE_URL}/latest?from=EUR"
 
     try:
         print("Descargando tipos de cambio oficiales del Banco Central Europeo...")
@@ -32,7 +34,7 @@ def extraer_historico(dias=30):
     """Descarga el histórico de tipos de cambio de los últimos N días (Backfill)."""
     fecha_fin = date.today()
     fecha_inicio = fecha_fin - timedelta(days=dias)
-    url = f"https://api.frankfurter.app/{fecha_inicio}..{fecha_fin}?from=EUR"
+    url = f"{BASE_URL}/{fecha_inicio}..{fecha_fin}?from=EUR"
 
     try:
         print(f"Descargando histórico del BCE ({fecha_inicio} a {fecha_fin})...")
