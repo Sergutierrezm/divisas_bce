@@ -1,6 +1,6 @@
 import pandas as pd
 import pytest
-from procesador import procesar_silver, procesar_gold
+from src.etl.procesador import procesar_silver, procesar_gold
 
 
 def test_procesar_silver_filtra_divisas_y_redondea():

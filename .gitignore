@@ -22,3 +22,10 @@ __pycache__/
 *.log
 *.db
 *.sqlite3
+
+# Archivos temporales de Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/

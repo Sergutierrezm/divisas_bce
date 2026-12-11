@@ -1,12 +1,14 @@
 import argparse
-from extractor_api import extraer_historico
-from procesador import procesar_silver, procesar_gold
-from loader import (
+from datetime import date, timedelta  
+
+from src.etl.extractor import extraer_datos, extraer_historico
+from src.etl.procesador import procesar_silver, procesar_gold
+from src.etl.loader import (
+    obtener_fechas_bronze,
     cargar_bronze,
     cargar_silver,
     leer_silver,
     cargar_gold,
-    obtener_fechas_bronze,
 )
 
 

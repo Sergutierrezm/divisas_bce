@@ -15,23 +15,44 @@ Consultar tipos de cambio manualmente o sobrescribir una única tabla plana cada
 3. **Capa Silver (Limpieza y Curado):** Filtra las divisas estratégicas (`USD`, `GBP`, `JPY`, `CHF`), aplica tipado estricto (`NUMERIC`, `DATE`) y redondeo a 2 decimales antes de cargarlas en `silver.tipos_cambio_limpio`.
 4. **Capa Gold (Métricas de Negocio):** Lee el histórico consolidado de Silver y calcula la **variación diaria porcentual (`variacion_diaria_pct`)** por divisa mediante operaciones vectorizadas en Pandas, dejando `gold.resumen_divisas` lista para consumo analítico o APIs REST.
 5. **Idempotencia Atómica (UPSERT):** Utiliza claves primarias compuestas `(fecha_actualizacion, moneda_destino)` junto a `INSERT ... ON CONFLICT DO UPDATE` en las tres capas, replicando el comportamiento de `MERGE INTO` en Delta Lake.
-6. **Capa de Serving (`api.py`):** Microservicio **FastAPI** de solo lectura que consume exclusivamente desde `gold.resumen_divisas`, validando parámetros con Pydantic y exponiendo documentación interactiva en Swagger (`/docs`).
+6. **Capa de Serving (`src/api/app.py`):** Microservicio **FastAPI** de solo lectura que consume exclusivamente desde `gold.resumen_divisas`, validando parámetros con Pydantic y exponiendo documentación interactiva en Swagger (`/docs`).
 
-## 🏗️ Cómo lo construí
-El proyecto separa el procesamiento *batch* de la capa de consumo en local, con una estructura modular pensada para mapear 1 a 1 con **Azure Databricks**:
+## 🏗️ Estructura y arquitectura
+El proyecto separa el procesamiento *batch* de la capa de consumo y la infraestructura de base de datos, con una organización pensada para mapear 1 a 1 con **Azure Databricks**:
+
+```text
+cambio_divisa_bce/
+├── docs/                  # Diagramas de evolución de arquitectura (v1, v2, v3)
+├── sql/
+│   └── init_medallion.sql # DDL explícito de esquemas y tablas Medallion
+├── src/
+│   ├── database.py        # Motor SQLAlchemy compartido (Batch + Serving)
+│   ├── etl/
+│   │   ├── extractor.py   # Extracción API Frankfurter (latest + rango histórico)
+│   │   ├── procesador.py  # Transformaciones vectorizadas Silver y Gold (Pandas)
+│   │   └── loader.py      # Auditoría de fechas y UPSERT atómico en PostgreSQL
+│   └── api/
+│       └── app.py         # Microservicio FastAPI de solo lectura sobre Gold
+├── tests/
+│   ├── test_api.py        # Tests de endpoints y contratos HTTP (TestClient + monkeypatch)
+│   └── test_procesador.py # Tests unitarios de reglas Silver y variación diaria Gold
+├── main.py                # Orquestador CLI con ventana móvil (--dias)
+├── pyproject.toml         # Configuración de pytest
+└── requirements.txt
+```
 
 - **Orquestación (`main.py`):** Ejecución secuencial de las 3 capas con soporte CLI (`argparse`) para ventana móvil configurable (simulando un *Databricks Workflow* de tareas encadenadas).
-- **Extracción (`extractor_api.py`):** Python con `requests` y `pandas` consumiendo los endpoints `/latest` y de rango histórico de `api.frankfurter.dev/v1`.
-- **Transformación (`procesador.py`):** Operaciones vectorizadas de Pandas (`groupby`, `pct_change`, filtrado) pensadas para traducirse directamente a **PySpark DataFrames**.
-- **Carga (`loader.py`):** **SQLAlchemy** + `psycopg2` ejecutando auditoría de fechas, sentencias `UPSERT` parametrizadas y conversión explícita de `NaN` a `NULL`.
-- **Capa de Serving (`api.py`):** **FastAPI** + **Uvicorn** + **Pydantic** reutilizando un único *pool* de conexiones SQLAlchemy de solo lectura sobre la capa Gold.
-- **Calidad y Testing (`tests/`):** Suite automatizada con **`pytest`**, `TestClient` (`httpx`) y `monkeypatch` que valida las transformaciones Silver/Gold y los contratos HTTP de la API en memoria, sin depender de PostgreSQL.
-- **Base de Datos:** **PostgreSQL 18** (Homebrew en macOS) organizado en tres esquemas independientes (`bronze`, `silver`, `gold`) con DDL explícito y gestión de credenciales vía `.env`.
+- **Extracción (`src/etl/extractor.py`):** Python con `requests` y `pandas` consumiendo los endpoints `/latest` y de rango histórico de `api.frankfurter.dev/v1`.
+- **Transformación (`src/etl/procesador.py`):** Operaciones vectorizadas de Pandas (`groupby`, `pct_change`, filtrado) pensadas para traducirse directamente a **PySpark DataFrames**.
+- **Carga e Infraestructura (`src/etl/loader.py`, `src/database.py`):** **SQLAlchemy** + `psycopg2` con conexión desacoplada, auditoría de fechas, sentencias `UPSERT` parametrizadas y conversión explícita de `NaN` a `NULL`.
+- **Capa de Serving (`src/api/app.py`):** **FastAPI** + **Uvicorn** + **Pydantic** reutilizando el motor de base de datos en modo solo lectura sobre `gold.resumen_divisas`.
+- **Calidad y Testing (`tests/`):** Suite automatizada con **`pytest`**, `TestClient` (`httpx`) y `monkeypatch` que valida las transformaciones Silver/Gold y los contratos HTTP en memoria, sin depender de PostgreSQL.
+- **Base de Datos (`sql/init_medallion.sql`):** **PostgreSQL 18** organizado en tres esquemas independientes (`bronze`, `silver`, `gold`) con DDL versionado y credenciales en `.env`.
 
 ## 🚀 Cómo probarlo
 
 ### 1. Variables de Entorno (`.env`)
-Crea un archivo `.env` en la raíz del proyecto (puedes usar `.env.example` como plantilla):
+Crea un archivo `.env` en la raíz del proyecto a partir de `.env.example`:
 ```env
 DB_USER=sergio_app
 DB_PASSWORD=TuContraseñaSegura
@@ -41,37 +62,9 @@ DB_NAME=divisas_bce
 ```
 
 ### 2. Inicializar Esquemas y Tablas en PostgreSQL
-Conéctate a tu base de datos (`psql -d divisas_bce -U sergio_app`) y crea la estructura Medallion:
-```sql
-CREATE SCHEMA IF NOT EXISTS bronze AUTHORIZATION sergio_app;
-CREATE SCHEMA IF NOT EXISTS silver AUTHORIZATION sergio_app;
-CREATE SCHEMA IF NOT EXISTS gold AUTHORIZATION sergio_app;
-
-CREATE TABLE IF NOT EXISTS bronze.tipos_cambio_raw (
-    fecha_actualizacion DATE NOT NULL,
-    moneda_base VARCHAR(3) NOT NULL,
-    moneda_destino VARCHAR(3) NOT NULL,
-    tasa_cambio NUMERIC(12, 6) NOT NULL,
-    fecha_ingesta TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (fecha_actualizacion, moneda_destino)
-);
-
-CREATE TABLE IF NOT EXISTS silver.tipos_cambio_limpio (
-    fecha_actualizacion DATE NOT NULL,
-    moneda_base VARCHAR(3) NOT NULL,
-    moneda_destino VARCHAR(3) NOT NULL,
-    tasa_cambio NUMERIC(10, 2) NOT NULL,
-    PRIMARY KEY (fecha_actualizacion, moneda_destino)
-);
-
-CREATE TABLE IF NOT EXISTS gold.resumen_divisas (
-    fecha_actualizacion DATE NOT NULL,
-    moneda_base VARCHAR(3) NOT NULL,
-    moneda_destino VARCHAR(3) NOT NULL,
-    tasa_cambio NUMERIC(10, 2) NOT NULL,
-    variacion_diaria_pct NUMERIC(6, 2),
-    PRIMARY KEY (fecha_actualizacion, moneda_destino)
-);
+Ejecuta el script DDL versionado para crear los esquemas y tablas Medallion:
+```bash
+psql -d divisas_bce -U sergio_app -f sql/init_medallion.sql
 ```
 
 ### 3. Instalación y Ejecución del Pipeline ETL
@@ -90,7 +83,7 @@ python main.py --dias 60
 
 ### 4. Levantar la API de Serving (FastAPI)
 ```bash
-uvicorn api:app --reload
+uvicorn src.api.app:app --reload
 ```
 
 Una vez arrancada, abre la documentación interactiva en **`http://127.0.0.1:8000/docs`**.
@@ -109,13 +102,13 @@ python -m pytest -v
 ## 🧠 Aprendizajes
 - **Idempotencia real en Base de Datos (`UPSERT` vs `SELECT COUNT`):** Pasar de comprobaciones manuales en Python a claves primarias compuestas con `ON CONFLICT DO UPDATE` blinda los datos ante ejecuciones repetidas o fines de semana sin publicación del BCE, aplicando la misma lógica que `MERGE INTO` en Delta Lake.
 - **Ventana móvil auto-reparable frente a backfill manual:** Auditar los últimos 30 días en cada ejecución combina actualización diaria y recuperación automática ante días sin ejecución en un único flujo idempotente.
-- **Separación Batch (ETL) vs. Serving (API):** Hacer que FastAPI lea exclusivamente de `gold.resumen_divisas` evita recalcular métricas en cada petición HTTP, protege la base de datos y mantiene el servicio disponible incluso si la API externa del BCE sufre caídas.
+- **Separación Batch (ETL) vs. Serving (API) e infraestructura desacoplada:** Extraer el motor SQLAlchemy a `src/database.py` y limitar FastAPI a lecturas sobre `gold.resumen_divisas` evita dependencias cruzadas con el ETL, protege PostgreSQL y mantiene la API operativa aunque el origen externo falle.
 - **La trampa de `NaN` vs `NULL` entre Pandas y PostgreSQL:** Al calcular variaciones diarias en el primer registro histórico, Pandas genera `NaN` y PostgreSQL lo acepta en columnas `NUMERIC`. Interceptarlo y convertirlo a `None` (`NULL`) garantiza una serialización JSON limpia en FastAPI.
 - **Testing desacoplado de infraestructura:** Aislar la suite de FastAPI con `TestClient` y `monkeypatch` sobre el motor de base de datos permite validar contratos JSON y códigos de error (`200`, `404`, `422`, `503`) en ~1 segundo, dejando el proyecto listo para CI/CD.
-- **Preparación DP-750:** Estructurar esquemas independientes, definir DDL explícito y diseñar transformaciones vectorizadas en local sienta las bases exactas para migrar el flujo a **Unity Catalog**, **PySpark** y **Lakeflow / Delta Live Tables** en Azure Databricks.
+- **Preparación DP-750:** Estructurar esquemas independientes, versionar el DDL en `sql/` y diseñar transformaciones vectorizadas en local sienta las bases exactas para migrar el flujo a **Unity Catalog**, **PySpark** y **Lakeflow / Delta Live Tables** en Azure Databricks.
 
 ## 🗺️ Próximos pasos (Roadmap)
 - [x] **v1.0.0 (MVP):** Script ETL básico con carga incremental en tabla única (`public.tipos_cambio_bce`).
 - [x] **v2.0.0 (Medallion):** Refactorización a arquitectura de 3 capas (`bronze`, `silver`, `gold`), DDL estricto, `UPSERT` atómico y cálculo de variación diaria.
-- [x] **v3.0.0 (Backfill, Serving API & Testing):** Ventana móvil de 30 días con auto-reparación de huecos, migración a `api.frankfurter.dev/v1`, microservicio **FastAPI** de solo lectura sobre `gold.resumen_divisas` y suite de tests con **`pytest`**.
+- [x] **v3.0.0 (Backfill, Serving API, Testing & Modularización):** Ventana móvil de 30 días con auto-reparación, migración a `api.frankfurter.dev/v1`, microservicio **FastAPI** sobre `gold.resumen_divisas`, suite con **`pytest`** y estructura modular (`src/`, `sql/`, `pyproject.toml`).
 - [ ] **v4.0.0 (Cloud Lakehouse - DP-750):** Migración a **Azure Databricks** (ADLS Gen2 / Unity Catalog Volumes, PySpark, Delta Tables con `MERGE INTO` y Databricks Workflows).

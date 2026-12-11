@@ -2,7 +2,7 @@ from typing import List, Optional
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import text
-from loader import obtener_motor_bd
+from src.database import obtener_motor_bd
 
 app = FastAPI(
     title="API Tipos de Cambio BCE (Medallion Gold)",
