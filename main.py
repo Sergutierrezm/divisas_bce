@@ -1,66 +1,124 @@
 import argparse
+from datetime import datetime, timezone
 
+from src.etl.calidad import validar_calidad_silver
 from src.etl.extractor import extraer_historico
-from src.etl.procesador import procesar_silver, procesar_gold
 from src.etl.loader import (
-    obtener_fechas_bronze,
     cargar_bronze,
-    leer_bronze,
-    cargar_silver,
-    leer_silver,
     cargar_gold,
+    cargar_silver,
+    finalizar_run_etl,
+    iniciar_run_etl,
+    leer_bronze,
+    leer_silver,
+    obtener_fechas_bronze,
 )
+from src.etl.procesador import procesar_gold, procesar_silver
+from src.logger import obtener_logger
+
+logger = obtener_logger(__name__)
 
 
-def ejecutar_pipeline(dias_ventana=30, reprocesar=False):
-    if reprocesar:
-        print("🚀 Iniciando reprocesado Medallion desde Bronze (Bronze -> Silver -> Gold)...\n")
-        print(">>> 1. CAPA BRONZE (Lectura histórica local)")
-        df_raw = leer_bronze()
-        if df_raw is None or df_raw.empty:
-            print("❌ Reprocesado abortado: no hay datos en Bronze.")
-            return
-        print(f"📦 {len(df_raw)} registros recuperados de Bronze.")
-        print("-" * 50)
-    else:
-        print(f"🚀 Iniciando Pipeline Medallion [VENTANA MÓVIL: {dias_ventana} días] (Bronze -> Silver -> Gold)...\n")
-        print(">>> 1. CAPA BRONZE")
-        df_raw = extraer_historico(dias=dias_ventana)
-        if df_raw is None or df_raw.empty:
-            print("❌ Pipeline abortado en Bronze: sin datos de origen.")
-            return
+def ejecutar_pipeline(dias_ventana: int = 30, reprocesar: bool = False):
+    modo = "reprocesar" if reprocesar else "ventana_movil"
+    ventana_auditoria = None if reprocesar else dias_ventana
+    inicio_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    run_id = iniciar_run_etl(
+        modo=modo,
+        dias_ventana=ventana_auditoria,
+        inicio_utc=inicio_utc,
+    )
 
-        fechas_api = set(df_raw["fecha_actualizacion"].unique())
-        fechas_bd = obtener_fechas_bronze(min(fechas_api))
-        fechas_faltantes = sorted(fechas_api - fechas_bd)
+    metricas = {
+        "filas_bronze": 0,
+        "filas_silver": 0,
+        "filas_descartadas_dq": 0,
+        "anomalias_dq": 0,
+        "filas_gold": 0,
+    }
+    estado = "FAILED"
+    mensaje_error = None
 
-        if fechas_faltantes:
-            print(f"🔎 Auditoría mensual: {len(fechas_faltantes)} días faltantes detectados ({fechas_faltantes[0]} -> {fechas_faltantes[-1]}).")
+    try:
+        # --- CAPA BRONZE ---
+        if reprocesar:
+            logger.info("Iniciando reprocesado Medallion desde Bronze (run_id=%s).", run_id)
+            df_raw = leer_bronze()
+            if df_raw is None or df_raw.empty:
+                raise RuntimeError("Reprocesado abortado: no hay datos en Bronze.")
+            logger.info("CAPA BRONZE: %d registros recuperados localmente.", len(df_raw))
         else:
-            print(f"🔎 Auditoría mensual: histórico completo. Actualizando última fecha disponible ({max(fechas_api)}).")
+            logger.info(
+                "Iniciando Pipeline Medallion [ventana=%d días] (run_id=%s).",
+                dias_ventana,
+                run_id,
+            )
+            df_raw = extraer_historico(dias=dias_ventana)
+            if df_raw is None or df_raw.empty:
+                raise RuntimeError("Pipeline abortado en Bronze: sin datos de origen.")
 
-        if not cargar_bronze(df_raw):
-            print("❌ Pipeline abortado en Bronze.")
-            return
-        print("-" * 50)
+            fechas_api = set(df_raw["fecha_actualizacion"].unique())
+            fechas_bd = obtener_fechas_bronze(min(fechas_api))
+            fechas_faltantes = sorted(fechas_api - fechas_bd)
 
-    # --- CAPA SILVER (Limpieza, tipado y deduplicación - 29 divisas) ---
-    print(">>> 2. CAPA SILVER")
-    df_silver = procesar_silver(df_raw)
-    if df_silver is None or not cargar_silver(df_silver):
-        print("❌ Pipeline abortado en Silver.")
-        return
-    print("-" * 50)
+            if fechas_faltantes:
+                logger.info(
+                    "Auditoría Bronze: %d días faltantes detectados (%s a %s).",
+                    len(fechas_faltantes),
+                    fechas_faltantes[0],
+                    fechas_faltantes[-1],
+                )
+            else:
+                logger.info(
+                    "Auditoría Bronze: histórico completo. Actualizando última fecha (%s).",
+                    max(fechas_api),
+                )
 
-    # --- CAPA GOLD (Métricas financieras - 4 divisas estratégicas) ---
-    print(">>> 3. CAPA GOLD")
-    df_silver_hist = leer_silver()
-    df_gold = procesar_gold(df_silver_hist)
-    if df_gold is None or not cargar_gold(df_gold):
-        print("❌ Pipeline abortado en Gold.")
-        return
+            if not cargar_bronze(df_raw):
+                raise RuntimeError("Pipeline abortado en carga de Bronze.")
 
-    print("\n✅ Pipeline Medallion completado con éxito.")
+        metricas["filas_bronze"] = len(df_raw)
+
+        # --- CAPA SILVER + DATA QUALITY ---
+        df_silver = procesar_silver(df_raw)
+        if df_silver is None:
+            raise RuntimeError("Pipeline abortado en transformación de Silver.")
+
+        df_silver_valido, reporte_dq = validar_calidad_silver(df_silver)
+        metricas["filas_descartadas_dq"] = reporte_dq["filas_descartadas"]
+        metricas["anomalias_dq"] = reporte_dq["anomalias_detectadas"]
+
+        if df_silver_valido.empty:
+            raise RuntimeError("Pipeline abortado: Data Quality descartó todos los registros de Silver.")
+
+        if not cargar_silver(df_silver_valido):
+            raise RuntimeError("Pipeline abortado en carga de Silver.")
+
+        metricas["filas_silver"] = len(df_silver_valido)
+
+        # --- CAPA GOLD ---
+        df_silver_hist = leer_silver()
+        df_gold = procesar_gold(df_silver_hist)
+        if df_gold is None or df_gold.empty or not cargar_gold(df_gold):
+            raise RuntimeError("Pipeline abortado en Gold.")
+
+        metricas["filas_gold"] = len(df_gold)
+        estado = "SUCCESS"
+        logger.info("Pipeline Medallion completado con éxito (run_id=%s).", run_id)
+
+    except Exception as e:
+        mensaje_error = str(e)
+        logger.error("%s", mensaje_error)
+    finally:
+        fin_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        finalizar_run_etl(
+            run_id=run_id,
+            estado=estado,
+            inicio_utc=inicio_utc,
+            fin_utc=fin_utc,
+            mensaje_error=mensaje_error,
+            **metricas,
+        )
 
 
 if __name__ == "__main__":

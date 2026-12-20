@@ -1,5 +1,9 @@
 import pandas as pd
 
+from src.logger import obtener_logger
+
+logger = obtener_logger(__name__)
+
 DIVISAS_ESTRATEGICAS = ["USD", "JPY", "GBP", "CHF"]
 
 
@@ -23,10 +27,10 @@ def procesar_silver(df: pd.DataFrame) -> pd.DataFrame | None:
             .reset_index(drop=True)
         )
 
-        print(f"Transformación Silver completada: {len(df_silver)} registros listos.")
+        logger.info("Transformación Silver completada: %d registros listos.", len(df_silver))
         return df_silver
     except Exception as e:
-        print(f"Error en transformación Silver: {e}")
+        logger.error("Error en transformación Silver: %s", e)
         return None
 
 
@@ -75,8 +79,8 @@ def procesar_gold(
         # Redondeo de presentación al final (4 decimales estándar FX)
         df_gold["tasa_cambio"] = df_gold["tasa_cambio"].round(4)
 
-        print(f"Transformación Gold completada: {len(df_gold)} registros con métricas.")
+        logger.info("Transformación Gold completada: %d registros con métricas.", len(df_gold))
         return df_gold
     except Exception as e:
-        print(f"Error en transformación Gold: {e}")
+        logger.error("Error en transformación Gold: %s", e)
         return None

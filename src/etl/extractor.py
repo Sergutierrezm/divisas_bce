@@ -1,6 +1,10 @@
-import requests
-import pandas as pd
 from datetime import date, timedelta
+import pandas as pd
+import requests
+
+from src.logger import obtener_logger
+
+logger = obtener_logger(__name__)
 
 BASE_URL = "https://api.frankfurter.dev/v1"
 
@@ -10,7 +14,7 @@ def extraer_datos():
     url = f"{BASE_URL}/latest?from=EUR"
 
     try:
-        print("Descargando tipos de cambio oficiales del Banco Central Europeo...")
+        logger.info("Descargando tipos de cambio oficiales del Banco Central Europeo...")
         respuesta = requests.get(url, timeout=10)
         respuesta.raise_for_status()
 
@@ -22,11 +26,11 @@ def extraer_datos():
         df["moneda_base"] = "EUR"
         df["fecha_actualizacion"] = fecha
 
-        print(f"Extracción completada: {len(df)} divisas obtenidas.")
+        logger.info("Extracción completada: %d divisas obtenidas.", len(df))
         return df
 
     except Exception as e:
-        print(f"Error en la extracción: {e}")
+        logger.error("Error en la extracción: %s", e)
         return None
 
 
@@ -37,7 +41,7 @@ def extraer_historico(dias=30):
     url = f"{BASE_URL}/{fecha_inicio}..{fecha_fin}?from=EUR"
 
     try:
-        print(f"Descargando histórico del BCE ({fecha_inicio} a {fecha_fin})...")
+        logger.info("Descargando histórico del BCE (%s a %s)...", fecha_inicio, fecha_fin)
         respuesta = requests.get(url, timeout=15)
         respuesta.raise_for_status()
 
@@ -51,13 +55,17 @@ def extraer_historico(dias=30):
                     "moneda_destino": moneda,
                     "tasa_cambio": tasa,
                     "moneda_base": "EUR",
-                    "fecha_actualizacion": fecha
+                    "fecha_actualizacion": fecha,
                 })
 
         df = pd.DataFrame(registros)
-        print(f"Backfill extraído: {len(df)} registros ({len(rates_por_fecha)} días hábiles).")
+        logger.info(
+            "Backfill extraído: %d registros (%d días hábiles).",
+            len(df),
+            len(rates_por_fecha),
+        )
         return df
 
     except Exception as e:
-        print(f"Error en la extracción histórica: {e}")
+        logger.error("Error en la extracción histórica: %s", e)
         return None
