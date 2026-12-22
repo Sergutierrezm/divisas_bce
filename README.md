@@ -2,7 +2,7 @@
 
 **Un pipeline de Ingeniería de Datos idempotente basado en Arquitectura Medallion (`Bronze`, `Silver`, `Gold`) y capa operativa (`Ops`) que extrae tipos de cambio oficiales del Banco Central Europeo, aplica controles de Data Quality, los persiste en PostgreSQL 18 sobre Docker con auto-reparación histórica y los expone mediante un microservicio de solo lectura en FastAPI. Diseñado como laboratorio local previo a su migración a Azure Databricks (DP-750).**
 
-![Arquitectura Medallion v3](docs/architecture-medallionv3.1.jpeg)
+![Arquitectura Medallion v3.1.0](docs/architecture-medallionv3.1.jpeg)
 
 ---
 
